@@ -8,9 +8,7 @@ import com.example.data.model.FuelType
 import com.example.data.model.QueueEntry
 import com.example.data.model.QueueStatus
 import com.example.data.model.VehicleType
-import com.example.data.service.AuthErrorReason
-import com.example.data.service.AuthResult
-import com.example.data.service.QueueService
+import com.example.data.service.DriverQueueService
 import com.example.data.service.RealtimeQueueEvent
 import com.example.data.service.SupabaseQueueClient
 import com.example.data.service.SyncConnectionState
@@ -20,6 +18,7 @@ import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -28,19 +27,19 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [36])
+@Config(sdk = [35])
 class ExampleRobolectricTest {
 
   private lateinit var context: Context
   private lateinit var db: FoliishoDatabase
-  private lateinit var service: QueueService
+  private lateinit var service: DriverQueueService
 
   @Before
   fun setup() {
     context = ApplicationProvider.getApplicationContext()
     db = Room.inMemoryDatabaseBuilder(context, FoliishoDatabase::class.java).allowMainThreadQueries().build()
     service =
-      QueueService(
+      DriverQueueService(
         context = context,
         queueDao = db.queueDao(),
         supabaseClient =
@@ -58,57 +57,96 @@ class ExampleRobolectricTest {
   }
 
   @Test
-  fun `app name matches Foliisho Coordinator`() {
+  fun `app name matches Foliisho Driver`() {
     val appName = context.getString(R.string.app_name)
-    assertEquals("Foliisho Coordinator", appName)
+    assertEquals("Foliisho Driver", appName)
   }
 
   @Test
-  fun `login validates station id and 4 or 6 digit pin`() = runBlocking {
-    val emptyStation = service.loginWithStationPin("", "1234")
-    assertEquals(AuthResult.Error(AuthErrorReason.EMPTY_STATION_ID), emptyStation)
+  fun `initialize seeds stations and computes live active queue counts`() = runBlocking {
+    service.initialize()
+    val stations = service.stationsWithLiveCountsFlow.first()
+    assertEquals(5, stations.size)
 
-    val badPinLength = service.loginWithStationPin("STN-BOLE-04", "123")
-    assertEquals(AuthResult.Error(AuthErrorReason.INVALID_PIN_FORMAT), badPinLength)
+    val bole = stations.first { it.id == "STN-BOLE-04" }
+    assertTrue(bole.benzene_available)
+    assertTrue(bole.diesel_available)
+    assertEquals(4, bole.active_queue_count)
 
-    val wrongPresetPin = service.loginWithStationPin("STN-BOLE-04", "9999")
-    assertEquals(AuthResult.Error(AuthErrorReason.INVALID_CREDENTIALS), wrongPresetPin)
-
-    val valid4Digit = service.loginWithStationPin("STN-BOLE-04", "1234")
-    assertTrue(valid4Digit is AuthResult.Success)
-
-    val valid6Digit = service.loginWithStationPin("STN-PIASSA-01", "112233")
-    assertTrue(valid6Digit is AuthResult.Success)
+    val cmc = stations.first { it.id == "STN-CMC-03" }
+    assertEquals(0, cmc.active_queue_count)
   }
 
   @Test
-  fun `quickConnect does not seed fake offline data and insert fails loudly without anon key`() =
+  fun `joinQueue creates shared QueueEntry and computeCarsAhead filters by same fuel type`() =
     runBlocking {
-      val session = service.quickConnectDefaultStation()
-      assertTrue(session.isAuthenticated)
+      service.initialize()
 
-      // No offline demo rows should be seeded
-      val initialQueue = service.observeAllQueues().first()
-      assertEquals(0, initialQueue.size)
-
-      // Attempting to add walk-in vehicle without Supabase key must fail loudly and NOT insert locally
-      val insertResult =
-        service.addWalkInVehicle(
-          stationId = session.stationId,
-          plateNumber = "AA-2-99100",
-          vehicleType = VehicleType.BAJAJ,
+      val ticket =
+        service.joinQueue(
+          stationId = "STN-BOLE-04",
+          plateNumber = "aa-2-b88120",
+          vehicleType = VehicleType.AUTOMOBILE,
           fuelType = FuelType.BENZENE,
-          phoneNumber = "0911001122",
+          phoneNumber = "0911223344",
         )
-      assertTrue(insertResult.isFailure)
-      val errMsg = insertResult.exceptionOrNull()?.message.orEmpty()
-      assertTrue(errMsg.contains("supabaseUrl: https://iaswmbyfooowxxempeqciw.supabase.co"))
-      assertTrue(errMsg.contains("error.message:"))
-      assertTrue(errMsg.contains("error.details:"))
-      assertTrue(errMsg.contains("error.hint:"))
-      assertEquals(errMsg, service.lastSyncError.value)
-      assertEquals(0, service.observeAllQueues().first().size)
+
+      assertEquals("STN-BOLE-04", ticket.station_id)
+      assertEquals(14, ticket.queue_number)
+      assertEquals("AA-2-B88120", ticket.plate_number)
+      assertEquals("Automobile", ticket.vehicle_type)
+      assertEquals("Benzene", ticket.fuel_type)
+      assertEquals("0911223344", ticket.phone_number)
+      assertEquals("waiting", ticket.status)
+      assertTrue(ticket.createdAtIso.endsWith("Z"))
+      assertTrue(ticket.updatedAtIso.endsWith("Z"))
+
+      val prefs = service.preferencesFlow.first()
+      assertEquals(ticket.id, prefs.activeTicketId)
+
+      val allEntries = service.allQueuesFlow.first()
+      // Bole has 3 Benzene entries ahead (#10 fueling, #11 called, #13 waiting); #12 is Diesel so ignored
+      val carsAhead = service.computeCarsAhead(ticket, allEntries)
+      assertEquals(3, carsAhead)
     }
+
+  @Test
+  fun `simulator advances queue ahead, calls turn, and leaveQueue cancels ticket`() = runBlocking {
+    service.initialize()
+
+    val ticket =
+      service.joinQueue(
+        stationId = "STN-GERJI-05",
+        plateNumber = "AA-3-C44510",
+        vehicleType = VehicleType.BAJAJ,
+        fuelType = FuelType.BENZENE,
+        phoneNumber = null,
+      )
+
+    // Gerji has 1 Benzene waiting (#3) and 1 Diesel waiting (#4)
+    val initialAhead = service.computeCarsAhead(ticket, service.allQueuesFlow.first())
+    assertEquals(1, initialAhead)
+
+    // Advance #3 from WAITING -> CALLED -> FUELING -> COMPLETED (3 steps completes #3)
+    assertTrue(service.simulateAdvanceQueueAhead(ticket))
+    assertTrue(service.simulateAdvanceQueueAhead(ticket))
+    assertTrue(service.simulateAdvanceQueueAhead(ticket))
+
+    val afterAhead = service.computeCarsAhead(ticket, service.allQueuesFlow.first())
+    assertEquals(0, afterAhead)
+
+    // Coordinator calls driver's turn
+    service.simulateCoordinatorStatus(ticket.id, QueueStatus.CALLED)
+    val calledTicket = service.allQueuesFlow.first().firstOrNull { it.id == ticket.id }
+    assertNotNull(calledTicket)
+    assertEquals("called", calledTicket?.status)
+
+    // Driver leaves queue
+    service.leaveQueue(ticket.id)
+    val cancelledTicket = service.allQueuesFlow.first().firstOrNull { it.id == ticket.id }
+    assertEquals("cancelled", cancelledTicket?.status)
+    assertEquals(0, service.computeCarsAhead(cancelledTicket!!, service.allQueuesFlow.first()))
+  }
 
   @Test
   fun `supabase client encodes and parses ISO and epoch timestamps plus realtime events`() {

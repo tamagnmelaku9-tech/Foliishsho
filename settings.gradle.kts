@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "Foliisho Coordinator"
+rootProject.name = "Foliisho Driver"
 
 include(":app")

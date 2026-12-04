@@ -4,12 +4,12 @@ import android.content.Context
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import com.example.data.model.FuelStation
 import com.example.data.model.QueueEntry
-import com.example.data.model.StationConfig
 
 @Database(
-  entities = [QueueEntry::class, StationConfig::class],
-  version = 1,
+  entities = [QueueEntry::class, FuelStation::class],
+  version = 2,
   exportSchema = false,
 )
 abstract class FoliishoDatabase : RoomDatabase() {
@@ -26,7 +26,7 @@ abstract class FoliishoDatabase : RoomDatabase() {
             ?: Room.databaseBuilder(
                 context.applicationContext,
                 FoliishoDatabase::class.java,
-                "foliisho_coordinator.db",
+                "foliisho_driver.db",
               )
               .fallbackToDestructiveMigration(dropAllTables = true)
               .build()

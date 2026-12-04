@@ -1,6 +1,6 @@
 {
-  "name": "Foliisho Coordinator",
-  "description": "High-contrast bilingual (Amharic/English) fuel station queue coordinator dashboard with real-time driver-sync schema.",
+  "name": "Foliisho Driver",
+  "description": "Mobile-first bilingual (Amharic/English) fuel station queue app for drivers to check Benzene/Diesel availability, join queues, and get turn alerts.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

@@ -2,7 +2,11 @@ package com.example.data.model
 
 import androidx.room.Entity
 import androidx.room.PrimaryKey
+import java.text.SimpleDateFormat
 import java.util.Calendar
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
 
 enum class QueueStatus(val wireValue: String) {
   WAITING("waiting"),
@@ -10,6 +14,9 @@ enum class QueueStatus(val wireValue: String) {
   FUELING("fueling"),
   COMPLETED("completed"),
   CANCELLED("cancelled");
+
+  val isActive: Boolean
+    get() = this == WAITING || this == CALLED || this == FUELING
 
   companion object {
     fun fromWire(value: String): QueueStatus =
@@ -41,8 +48,7 @@ enum class FuelType(val wireValue: String) {
 }
 
 /**
- * Strict Queue Schema designed for 1:1 sync with the future Foliisho Driver Android App
- * and Supabase/Firebase backend tables.
+ * Shared Queue Item Schema matching Foliisho Coordinator and Supabase `public.queues`.
  */
 @Entity(tableName = "queue_entries")
 data class QueueEntry(
@@ -65,25 +71,27 @@ data class QueueEntry(
 
   val fuelTypeEnum: FuelType
     get() = FuelType.fromWire(fuel_type)
+
+  val createdAtIso: String
+    get() = formatIsoUtc(created_at)
+
+  val updatedAtIso: String
+    get() = formatIsoUtc(updated_at)
 }
 
-@Entity(tableName = "station_configs")
-data class StationConfig(
-  @PrimaryKey val station_id: String,
-  val station_name: String,
-  val station_name_am: String,
-  val is_fuel_available: Boolean = true,
-  val benzene_available: Boolean = true,
-  val diesel_available: Boolean = true,
-  val updated_at: Long = System.currentTimeMillis(),
-)
-
-data class CoordinatorSession(
-  val stationId: String = "",
-  val stationName: String = "",
-  val stationNameAm: String = "",
-  val isDemoMode: Boolean = false,
-  val isAuthenticated: Boolean = false,
+/**
+ * Shared Station Schema matching Foliisho Coordinator.
+ */
+@Entity(tableName = "fuel_stations")
+data class FuelStation(
+  @PrimaryKey val id: String,
+  val name: String,
+  val name_am: String,
+  val area_or_landmark: String,
+  val area_or_landmark_am: String,
+  val benzene_available: Boolean,
+  val diesel_available: Boolean,
+  val active_queue_count: Int,
 )
 
 enum class AppLanguage(val code: String) {
@@ -94,6 +102,12 @@ enum class AppLanguage(val code: String) {
     fun fromCode(code: String?): AppLanguage =
       if (code == AMHARIC.code) AMHARIC else ENGLISH
   }
+}
+
+fun formatIsoUtc(millis: Long): String {
+  val sdf = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US)
+  sdf.timeZone = TimeZone.getTimeZone("UTC")
+  return sdf.format(Date(millis))
 }
 
 fun startOfTodayMillis(nowMillis: Long = System.currentTimeMillis()): Long {

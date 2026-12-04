@@ -7,10 +7,11 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.ViewModelProvider
@@ -20,16 +21,17 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import com.example.audio.AudioAnnouncer
 import com.example.data.local.FoliishoDatabase
-import com.example.data.service.QueueService
+import com.example.data.service.DriverQueueService
 import com.example.ui.i18n.stringsFor
-import com.example.ui.screens.DashboardScreen
-import com.example.ui.screens.LoginScreen
+import com.example.ui.screens.JoinQueueScreen
+import com.example.ui.screens.LiveQueueStatusScreen
+import com.example.ui.screens.StationSelectionScreen
 import com.example.ui.theme.FoliishoTheme
-import com.example.ui.viewmodel.CoordinatorEvent
-import com.example.ui.viewmodel.CoordinatorViewModel
+import com.example.ui.viewmodel.DriverViewModel
 
-const val ROUTE_LOGIN = "login"
-const val ROUTE_DASHBOARD = "dashboard"
+const val ROUTE_STATIONS = "stations"
+const val ROUTE_JOIN = "join"
+const val ROUTE_LIVE_STATUS = "live_status"
 
 class MainActivity : ComponentActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
@@ -37,47 +39,26 @@ class MainActivity : ComponentActivity() {
     enableEdgeToEdge()
 
     val database = FoliishoDatabase.getInstance(applicationContext)
-    val queueService = QueueService(applicationContext, database.queueDao())
+    val driverQueueService = DriverQueueService(applicationContext, database.queueDao())
     val audioAnnouncer = AudioAnnouncer(applicationContext)
     val viewModel =
       ViewModelProvider(
         this,
-        CoordinatorViewModel.Factory(queueService, audioAnnouncer),
-      )[CoordinatorViewModel::class.java]
+        DriverViewModel.Factory(driverQueueService, audioAnnouncer),
+      )[DriverViewModel::class.java]
 
     setContent {
       val uiState by viewModel.uiState.collectAsStateWithLifecycle()
       val strings = stringsFor(uiState.language)
       val navController = rememberNavController()
-      val snackbarHostState = remember { SnackbarHostState() }
+      var initialRouteHandled by rememberSaveable { mutableStateOf(false) }
 
-      LaunchedEffect(uiState.isReady, uiState.session.isAuthenticated) {
-        if (!uiState.isReady) return@LaunchedEffect
-        val target = if (uiState.session.isAuthenticated) ROUTE_DASHBOARD else ROUTE_LOGIN
-        val current = navController.currentDestination?.route
-        if (current != target) {
-          navController.navigate(target) {
-            popUpTo(0) { inclusive = true }
-            launchSingleTop = true
-          }
-        }
-      }
-
-      LaunchedEffect(strings) {
-        viewModel.events.collect { event ->
-          when (event) {
-            is CoordinatorEvent.VehicleCalledToast -> {
-              snackbarHostState.showSnackbar(
-                String.format(strings.calledToastFormat, event.queueNumber, event.plateNumber)
-              )
-            }
-            is CoordinatorEvent.VehicleAddedToast -> {
-              snackbarHostState.showSnackbar(
-                String.format(strings.addedToastFormat, event.queueNumber, event.plateNumber)
-              )
-            }
-            is CoordinatorEvent.SupabaseErrorToast -> {
-              snackbarHostState.showSnackbar(event.message)
+      LaunchedEffect(uiState.isReady) {
+        if (uiState.isReady && !initialRouteHandled) {
+          initialRouteHandled = true
+          if (uiState.activeTicket?.statusEnum?.isActive == true) {
+            navController.navigate(ROUTE_LIVE_STATUS) {
+              launchSingleTop = true
             }
           }
         }
@@ -92,52 +73,98 @@ class MainActivity : ComponentActivity() {
             CircularProgressIndicator()
           }
         } else {
-          val startRoute =
-            if (uiState.session.isAuthenticated) ROUTE_DASHBOARD else ROUTE_LOGIN
-
-          NavHost(navController = navController, startDestination = startRoute) {
-            composable(ROUTE_LOGIN) {
-              LoginScreen(
+          NavHost(navController = navController, startDestination = ROUTE_STATIONS) {
+            composable(ROUTE_STATIONS) {
+              StationSelectionScreen(
+                uiState = uiState,
                 strings = strings,
-                highContrastDark = uiState.highContrastDark,
-                loginError = uiState.loginError,
-                syncState = uiState.syncState,
-                lastSyncError = uiState.lastSyncError,
                 onToggleLanguage = viewModel::toggleLanguage,
                 onToggleTheme = viewModel::toggleTheme,
-                onClearError = viewModel::clearLoginError,
-                onLogin = viewModel::login,
-                onQuickConnectLive = viewModel::quickConnectLiveStation,
+                onToggleSound = viewModel::toggleSound,
+                onSearchChange = viewModel::setStationSearch,
+                onFuelFilterSelect = viewModel::setFuelFilter,
+                onSelectStation = { station ->
+                  viewModel.selectStation(station.id)
+                  navController.navigate(ROUTE_JOIN) {
+                    launchSingleTop = true
+                  }
+                },
+                onOpenActiveTicket = {
+                  if (uiState.activeTicket != null) {
+                    navController.navigate(ROUTE_LIVE_STATUS) {
+                      launchSingleTop = true
+                    }
+                  }
+                },
               )
             }
 
-            composable(ROUTE_DASHBOARD) {
-              DashboardScreen(
-                uiState = uiState,
-                strings = strings,
-                snackbarHostState = snackbarHostState,
-                onToggleLanguage = viewModel::toggleLanguage,
-                onToggleTheme = viewModel::toggleTheme,
-                onToggleVoice = viewModel::toggleVoice,
-                onLogout = viewModel::logout,
-                onToggleMasterFuel = viewModel::toggleMasterFuel,
-                onToggleBenzene = viewModel::toggleBenzene,
-                onToggleDiesel = viewModel::toggleDiesel,
-                onSearchChange = viewModel::setSearchQuery,
-                onStatusFilterSelect = viewModel::setStatusFilter,
-                onFuelFilterSelect = viewModel::setFuelFilter,
-                onToggleStationScope = viewModel::toggleOnlyCurrentStation,
-                onOpenAddWalkIn = viewModel::openAddWalkInSheet,
-                onDismissAddWalkIn = viewModel::closeAddWalkInSheet,
-                onAddWalkIn = viewModel::addWalkInVehicle,
-                onCallNext = viewModel::callVehicle,
-                onRecall = viewModel::recallVehicle,
-                onStartFueling = viewModel::startFueling,
-                onComplete = viewModel::completeFueling,
-                onCancel = viewModel::cancelVehicle,
-                onRefreshSync = viewModel::refreshSync,
-                onDismissSyncError = viewModel::dismissSyncError,
-              )
+            composable(ROUTE_JOIN) {
+              val station = uiState.selectedStation
+              if (station == null) {
+                LaunchedEffect(Unit) {
+                  navController.popBackStack(ROUTE_STATIONS, inclusive = false)
+                }
+              } else {
+                JoinQueueScreen(
+                  station = station,
+                  language = uiState.language,
+                  strings = strings,
+                  onToggleLanguage = viewModel::toggleLanguage,
+                  onBack = {
+                    navController.popBackStack(ROUTE_STATIONS, inclusive = false)
+                  },
+                  onSubmitJoin = { plate, vehicle, fuel, phone ->
+                    viewModel.joinQueue(
+                      stationId = station.id,
+                      plateNumber = plate,
+                      vehicleType = vehicle,
+                      fuelType = fuel,
+                      phoneNumber = phone,
+                    ) {
+                      navController.navigate(ROUTE_LIVE_STATUS) {
+                        popUpTo(ROUTE_STATIONS) { inclusive = false }
+                        launchSingleTop = true
+                      }
+                    }
+                  },
+                )
+              }
+            }
+
+            composable(ROUTE_LIVE_STATUS) {
+              val ticket = uiState.activeTicket
+              if (ticket == null) {
+                LaunchedEffect(Unit) {
+                  navController.popBackStack(ROUTE_STATIONS, inclusive = false)
+                }
+              } else {
+                LiveQueueStatusScreen(
+                  ticket = ticket,
+                  station = uiState.activeTicketStation,
+                  carsAhead = uiState.carsAhead,
+                  estimatedWaitMinutes = uiState.estimatedWaitMinutes,
+                  language = uiState.language,
+                  soundAlertEnabled = uiState.soundAlertEnabled,
+                  strings = strings,
+                  onToggleLanguage = viewModel::toggleLanguage,
+                  onToggleSound = viewModel::toggleSound,
+                  onBackToStations = {
+                    navController.popBackStack(ROUTE_STATIONS, inclusive = false)
+                  },
+                  onLeaveQueue = viewModel::leaveActiveQueue,
+                  onJoinAnother = {
+                    viewModel.startNewQueueFlow {
+                      navController.navigate(ROUTE_STATIONS) {
+                        popUpTo(ROUTE_STATIONS) { inclusive = true }
+                        launchSingleTop = true
+                      }
+                    }
+                  },
+                  onSimAdvanceAhead = viewModel::simulateAdvanceQueueAhead,
+                  onSimStatus = viewModel::simulateCoordinatorStatus,
+                )
+              }
             }
           }
         }
